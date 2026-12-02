@@ -6,6 +6,7 @@ import { DIVE_POINTS } from '../js/config.js';
 import { calcScore, findCurrentHourIndex, warningScoreCap, calendarIcon, tidePeaksForDay, tidePeriods, isCurrentFresh } from '../js/score.js'; // アプリと同一ロジック（重複コピー禁止・不一致バグ再発防止）
 import { parseWarnings, fetchWarningsViaXml } from '../js/warnings.js'; // 警報・注意報の取得・解析もアプリと共用
 import { isWithinWindow } from '../js/notice.js'; // お知らせの表示期間もアプリと共用（日付は notice.js が唯一の正）
+import { fetchJsonWithRetry, describeError } from './fetch-retry.js'; // 間をあけたやり直しと、失敗理由の記録
 import { fetchTyphoons, pickPrimary, dailyOutlook, waveMaxByDate, approachWindow, probabilityCutoffHour, probabilityMissing } from '../js/typhoon.js'; // 台風もアプリと同じ判定を使う
 
 // ── 設定（GitHub Secrets から環境変数で渡す） ──────────────
@@ -41,9 +42,7 @@ async function fetchWeather() {
   p.set('forecast_days', '7');
   // 風速は m/s（気象庁・船・ダイビングの標準単位）。api.js と揃えとる
   p.set('wind_speed_unit', 'ms');
-  const res = await fetch(url.toString(), { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`fetchWeather failed: ${res.status} ${res.statusText}`);
-  return res.json();
+  return fetchJsonWithRetry(url, { label: '天気(Open-Meteo JMA)', timeoutMs: FETCH_TIMEOUT_MS });
 }
 
 async function fetchMarine(locKey) {
@@ -57,9 +56,7 @@ async function fetchMarine(locKey) {
   p.set('forecast_days', '7');
   // 前日ぶんも取る。今日0時の満干潮は「前の値」が無いと落ちるため（js/api.js と同じ理由）
   p.set('past_days', '1');
-  const res = await fetch(url.toString(), { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`fetchMarine(${locKey}) failed: ${res.status} ${res.statusText}`);
-  return res.json();
+  return fetchJsonWithRetry(url, { label: `海況(${locKey})`, timeoutMs: FETCH_TIMEOUT_MS });
 }
 
 // 全ダイビングポイントを1回のマルチ座標リクエストで取得（DIVE_POINTSと同じ並びの配列で返る）
@@ -71,9 +68,7 @@ async function fetchDivePoints() {
   p.set('hourly', 'wave_height,swell_wave_period,ocean_current_velocity,ocean_current_direction');
   p.set('timezone', 'Asia/Tokyo');
   p.set('forecast_days', '2');
-  const res = await fetch(url.toString(), { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`fetchDivePoints failed: ${res.status} ${res.statusText}`);
-  return res.json();
+  return fetchJsonWithRetry(url, { label: 'ポイント別海況', timeoutMs: FETCH_TIMEOUT_MS });
 }
 
 // 気象庁: 沖縄本島地方の警報・注意報
@@ -557,6 +552,12 @@ async function main() {
     fetchTyphoons(),
   ]);
   const [weather, naha, route, kerama, divePoints, warningsJson, typhoonsRaw] = results.map(r => r.status === 'fulfilled' ? r.value : null);
+  // 落ちたデータ源と理由を必ずログに残す。以前はここで理由を捨てとったため、
+  // 縮退メールが7回出ても「何が・なぜ落ちたか」が後から追えんかった（2026-12-03 総点検）
+  const SOURCE_NAMES = ['天気', '海況(naha)', '海況(route)', '海況(kerama)', 'ポイント別海況', '警報・注意報', '台風'];
+  results.forEach((r, i) => {
+    if (r.status === 'rejected') console.error(`❌ 取得できず: ${SOURCE_NAMES[i]} — ${describeError(r.reason)}`);
+  });
   if (!weather || !kerama) {
     // 以前はここで黙って終了しとった（優くんには何も届かん）
     console.error('⚠️ 必須データ（天気/慶良間）の取得に失敗しました。縮退メールを送ります。');

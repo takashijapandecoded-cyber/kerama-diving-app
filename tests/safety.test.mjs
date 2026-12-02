@@ -754,3 +754,65 @@ test('CSVには上限を掛けん素のスコアを記録する', () => {
     '上限つきの score をそのまま記録しとる');
   assert.ok(/scoreShown/.test(mail), 'メールに出した値も別列に残すこと');
 });
+
+// ── 2026-12-03 総点検 ───────────────────────────────────────
+import { fetchJsonWithRetry, describeError } from '../notify/fetch-retry.js';
+
+test('fetchJsonWithRetry: 一時的な失敗は間をあけて取り直す', async () => {
+  let calls = 0;
+  const waited = [];
+  const logs = [];
+  const fetchImpl = async () => {
+    calls++;
+    if (calls === 1) { const e = new TypeError('fetch failed'); e.cause = { code: 'UND_ERR_CONNECT_TIMEOUT' }; throw e; }
+    if (calls === 2) return { ok: false, status: 429, statusText: 'Too Many Requests' };
+    return { ok: true, json: async () => ({ ok: 1 }) };
+  };
+  const json = await fetchJsonWithRetry('https://example.invalid/', {
+    label: '天気', waits: [10, 30], fetchImpl, sleep: async ms => { waited.push(ms); }, log: m => logs.push(m),
+  });
+  assert.deepEqual(json, { ok: 1 });
+  assert.equal(calls, 3, '3回目で成功するまで試すこと');
+  assert.deepEqual(waited, [10, 30], 'やり直しの前に間をあけること');
+  // 理由がログに残らんと、次に落ちたときも原因が追えん
+  assert.ok(logs.some(l => l.includes('UND_ERR_CONNECT_TIMEOUT')), '接続失敗の原因コードがログに無い');
+  assert.ok(logs.some(l => l.includes('HTTP 429')), 'HTTPエラーの番号がログに無い');
+});
+
+test('fetchJsonWithRetry: 全部落ちたら、データ源の名前と理由つきで throw する', async () => {
+  let calls = 0;
+  const fetchImpl = async () => { calls++; throw new Error('不通'); };
+  await assert.rejects(
+    fetchJsonWithRetry('https://example.invalid/', { label: '海況(kerama)', waits: [1, 1], fetchImpl, sleep: async () => {}, log: () => {} }),
+    err => err.message.includes('海況(kerama)') && err.message.includes('不通'),
+  );
+  assert.equal(calls, 3, '決めた回数で必ず止まること（無限にやり直さん）');
+});
+
+test('describeError: fetch の本当の原因（cause）を落とさん', () => {
+  const e = new TypeError('fetch failed'); e.cause = { code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND api.example' };
+  assert.match(describeError(e), /ENOTFOUND/);
+  assert.equal(describeError(null), '理由不明');
+});
+
+test('朝のメール: 必須データは再試行つきで取り、落ちた理由をログに残す', () => {
+  const mail = readFileSync(new URL('../notify/daily-brief.js', import.meta.url), 'utf8');
+  for (const fn of ['fetchWeather', 'fetchMarine', 'fetchDivePoints']) {
+    const body = mail.match(new RegExp(`async function ${fn}\\([\\s\\S]*?\\n}\\n`))?.[0] ?? '';
+    assert.ok(/fetchJsonWithRetry\(/.test(body), `${fn} が再試行なしの素の fetch に戻っとる`);
+  }
+  assert.ok(/r\.status === 'rejected'[\s\S]{0,120}describeError\(r\.reason\)/.test(mail),
+    'Promise.allSettled の失敗理由を捨てとる');
+});
+
+test('画面: 古い current の風・天気をポイント別スコアと3地点カードに使わん', () => {
+  const ui = readFileSync(new URL('../js/ui.js', import.meta.url), 'utf8');
+  // 鮮度を確かめずに current を読む箇所が1つでも残っとったら落とす
+  ui.split('\n').forEach((line, i) => {
+    if (line.trimStart().startsWith('//')) return;
+    if (!/current\??\.(wind_speed_10m|weathercode|wind_direction_10m)/.test(line)) return;
+    assert.ok(/fresh\s*\?/.test(line), `js/ui.js:${i + 1} 鮮度チェックなしで current を使っとる → ${line.trim()}`);
+  });
+  assert.ok((ui.match(/isCurrentFresh\(weather\?\.current\?\.time\)/g) ?? []).length >= 2,
+    'renderConditionCards と renderDivePoints の両方で鮮度を確かめること');
+});

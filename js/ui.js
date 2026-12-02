@@ -1,4 +1,4 @@
-import { calcScore, scoreLabel, calendarIcon, tideWindow, tidePeaksForDay, tidePeriods, findCurrentHourIndex, warningScoreCap, parseApiTime } from './score.js';
+import { calcScore, scoreLabel, calendarIcon, tideWindow, tidePeaksForDay, tidePeriods, findCurrentHourIndex, warningScoreCap, parseApiTime, isCurrentFresh } from './score.js';
 import { getWeatherIcon } from '../assets/weather-icons.js';
 import { CALENDAR_THRESHOLD, DIVE_POINTS } from './config.js';
 import { approachWindow, probabilityCutoffHour, probabilityMissing } from './typhoon.js';
@@ -145,16 +145,20 @@ function animateCount(el, from, to, duration) {
 // ── 3地点カード ────────────────────────────────────────────
 
 export function renderConditionCards(weather, naha, route, kerama) {
-  const wCode   = weather?.current?.weathercode;
+  // current が凍結しとる（古い）ときは「現在値」として出さん。総合スコア（js/app.js）と
+  // メールには 2026-08-25 に入れた検査で、このカードとポイント別だけ抜けとった（2026-12-03 総点検）
+  const fresh   = isCurrentFresh(weather?.current?.time);
+  const wCode   = fresh ? weather.current.weathercode : undefined;
   const wIcon   = wCode != null ? getWeatherIcon(wCode) : null; // 欠損時に「快晴」と出さない
-  const windDir = weather?.current?.wind_direction_10m;
+  const windDir = fresh ? weather.current.wind_direction_10m : undefined;
   const compass = windDir != null ? degToCompass(windDir) : '';
 
   // 現在時刻がデータに無い（idx=-1、古い・凍結）場合は値を出さず -- にする
   // 那覇港 (天気データ + 那覇海況)
   const nahaIdx = naha ? findCurrentHourIndex(naha.hourly.time) : -1;
-  const windStr = Number.isFinite(weather?.current?.wind_speed_10m)
-    ? `${weather.current.wind_speed_10m.toFixed(1)} m/s ${compass}`.trim()
+  const windNow = fresh ? weather.current.wind_speed_10m : undefined;
+  const windStr = Number.isFinite(windNow)
+    ? `${windNow.toFixed(1)} m/s ${compass}`.trim()
     : '--';
   setCardData('naha', {
     wave:    nahaIdx >= 0 ? num(naha.hourly.wave_height?.[nahaIdx], 1, ' m') : '--',
@@ -287,8 +291,11 @@ export function renderDivePoints(divePoints, weather, warnings) {
   }
 
   // 風・天気は地域共通（那覇の現在値）、波・うねりはポイント別。欠損は埋めず判定不能に落とす
-  const windSpeed   = weather?.current?.wind_speed_10m;  // m/s（APIで指定済み）
-  const weatherCode = weather?.current?.weathercode;
+  // 古い current を使うと、凍結した凪の風と最新の波を合成して高得点が出る。
+  // メール側（buildDivePointsSection）と同じく、鮮度を確かめてから使う（2026-12-03 総点検）
+  const fresh       = isCurrentFresh(weather?.current?.time);
+  const windSpeed   = fresh ? weather.current.wind_speed_10m : undefined;  // m/s（APIで指定済み）
+  const weatherCode = fresh ? weather.current.weathercode    : undefined;
 
   const rows = DIVE_POINTS.map((point, i) => {
     // このポイントのエリアに出とる警報・注意報（深刻度順ソート済みなので先頭が最重要）
