@@ -42,7 +42,8 @@ test('警報スコア上限: 海の警報=3・注意報=6・特別警報=1・対
   assert.equal(warningScoreCap(w([['33', 'emergency']])), 1);  // 特別警報は種類を問わず1
   assert.equal(warningScoreCap(w([['14', 'advisory']])), 10);  // 雷注意報は対象外
   assert.equal(warningScoreCap(w([['16', 'advisory'], ['05', 'warning']])), 3); // 複数は最小
-  assert.equal(warningScoreCap(null), 10);
+  // 警報を確かめられとらん日は上限6（下の専用テスト参照）。「発表なし」は上限なし
+  assert.equal(warningScoreCap(null), 6);
   assert.equal(warningScoreCap({ items: [] }), 10);
 });
 
@@ -815,5 +816,92 @@ test('座標は js/config.js が唯一の正（写しがずれたら落とす）
     const line = py.split('\n').find(l => l.includes(`'${p.name}'`));
     assert.ok(line, `build_map.py に ${p.name} が無い`);
     assert.deepEqual(nums(line), [p.lat, p.lon], `build_map.py の ${p.name} が config.js と違う`);
+  }
+});
+
+// ── 2026-12-04 Codex との二重点検で見つかった穴 ─────────────────
+import { withRetry } from '../notify/fetch-retry.js';
+import { pointWarningCap, warningsUnavailable, capNoteText } from '../js/score.js';
+import { WARNING_SCORE_CAPS } from '../js/config.js';
+
+test('警報を確かめられとらん日は、穏やかでも「出港OK」を出さん（上限6）', () => {
+  const calm = calcScore({ waveHeight: 0.4, windSpeed: 3, weatherCode: 0, swellPeriod: 12 });
+  assert.equal(calm, 10, '前提: 素のスコアは満点');
+  // 取得失敗
+  assert.equal(Math.min(calm, warningScoreCap(parseWarnings(null))), 6, '警報の取得失敗で満点が出とる');
+  // 更新停止（中身は波浪警報やが、古いので捨てられる）→ 上限なしに化けさせん
+  const stale = parseWarnings({ reportDatetime: '2026-05-28T10:00:00+09:00',
+    areaTypes: [{ areas: [{ code: '4735300', warnings: [{ code: '07', status: '発表' }] }] }] });
+  assert.equal(stale.stale, true);
+  assert.equal(warningScoreCap(stale), 6, '更新停止の警報データで上限が外れとる');
+  assert.ok(WARNING_SCORE_CAPS.unavailable < 7, '上限が「出港OK」の閾値（7）以上になっとる');
+  // 「発表なし」と確かめられた日は従来どおり上限なし
+  assert.equal(warningScoreCap({ items: [], stale: false }), 10);
+  assert.equal(warningsUnavailable({ items: [], stale: false }), false);
+});
+
+test('ポイント別: 警報が取れとらん日を「このエリアは発表なし」と取り違えん', () => {
+  assert.equal(pointWarningCap(null, 'kerama'), 6);
+  assert.equal(pointWarningCap({ items: [], stale: true }, 'kerama'), 6);
+  const w = { stale: false, items: [{ code: '07', level: 'warning', areaKeys: ['aguni'] }] };
+  assert.equal(pointWarningCap(w, 'aguni'), 3, '該当エリアの波浪警報が効いとらん');
+  assert.equal(pointWarningCap(w, 'kerama'), 10, '別エリアの警報まで掛かっとる');
+  // 画面・メールとも、エリアで絞った配列を warningScoreCap に直接渡さん（空配列＝発表なしに化ける）
+  for (const rel of ['js/ui.js', 'notify/daily-brief.js']) {
+    const src = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+    assert.ok(!/warningScoreCap\(\{\s*items:/.test(src), `${rel}: 絞ったあとの配列で上限を決めとる`);
+    assert.ok(/pointWarningCap\(/.test(src), `${rel}: pointWarningCap を使うこと`);
+  }
+});
+
+test('上限の理由を取り違えて書かん', () => {
+  assert.match(capNoteText(null), /確認できない/);
+  assert.match(capNoteText({ items: [{}], stale: false }), /発表中/);
+});
+
+test('fetchTyphoons: 一覧が配列でない（障害・別形式）なら「台風なし」ではなく unavailable', async () => {
+  const orig = globalThis.fetch;
+  try {
+    for (const body of [{ error: true }, null, 'maintenance']) {
+      globalThis.fetch = async () => ({ ok: true, json: async () => body });
+      const r = await fetchTyphoons();
+      assert.equal(r.status, 'unavailable', `${JSON.stringify(body)} を「台風なし」と読んどる`);
+    }
+    globalThis.fetch = async () => ({ ok: true, json: async () => [] });
+    assert.equal((await fetchTyphoons()).status, 'ok', '空配列（本当に台風なし）まで unavailable にしとる');
+  } finally { globalThis.fetch = orig; }
+});
+
+test('withRetry: 任意の取得処理をやり直し、最後は名前つきで throw する', async () => {
+  let n = 0;
+  assert.equal(await withRetry(async () => { if (++n < 3) throw new Error('x'); return 'ok'; },
+    { label: '警報・注意報', waits: [1, 1], sleep: async () => {}, log: () => {} }), 'ok');
+  assert.equal(n, 3);
+  await assert.rejects(withRetry(async () => { throw new Error('不通'); },
+    { label: '警報・注意報', waits: [1], sleep: async () => {}, log: () => {} }), /警報・注意報.*不通/);
+});
+
+test('朝のメール: 警報もやり直す／想定外エラーでも縮退メールを送る', () => {
+  const mail = readFileSync(new URL('../notify/daily-brief.js', import.meta.url), 'utf8');
+  const fn = mail.match(/async function fetchWarningsJma\([\s\S]*?\n}\n/)?.[0] ?? '';
+  assert.ok(/withRetry\(/.test(fn), '警報の取得にやり直しが無い');
+  const tail = mail.slice(mail.lastIndexOf('main().catch'));
+  assert.ok(/bailOut\(/.test(tail), '想定外エラーのとき縮退メールを送らず終了しとる（無音になる）');
+  assert.ok(/process\.exit\(1\)/.test(tail), 'エラーをジョブ失敗として残すこと');
+  assert.ok(/if \(!mailSent\)/.test(tail), '通常メール送信後に縮退メールを重ねて送らんこと');
+});
+
+test('古い current の風・天気を、総合スコア・メール・画面のどこでも使わん', () => {
+  // 画面（ui.js）だけ見張っとったため、app.js やメール側から検査を消しても通っとった
+  for (const rel of ['js/app.js', 'js/ui.js', 'notify/daily-brief.js']) {
+    const src = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+    let hits = 0;
+    src.split('\n').forEach((line, i) => {
+      if (line.trimStart().startsWith('//')) return;
+      if (!/current\??\.(wind_speed_10m|weathercode|wind_direction_10m)/.test(line)) return;
+      hits++;
+      assert.ok(/[fF]resh\s*(\?|&&)/.test(line), `${rel}:${i + 1} 鮮度チェックなしで current を使っとる → ${line.trim()}`);
+    });
+    assert.ok(hits > 0, `${rel}: current を読む行が見つからん（テストが空振りしとる）`);
   }
 });

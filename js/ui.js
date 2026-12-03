@@ -1,4 +1,4 @@
-import { calcScore, scoreLabel, calendarIcon, tideWindow, tidePeaksForDay, tidePeriods, findCurrentHourIndex, warningScoreCap, parseApiTime, isCurrentFresh } from './score.js';
+import { calcScore, scoreLabel, calendarIcon, tideWindow, tidePeaksForDay, tidePeriods, findCurrentHourIndex, warningScoreCap, pointWarningCap, parseApiTime, isCurrentFresh } from './score.js';
 import { getWeatherIcon } from '../assets/weather-icons.js';
 import { CALENDAR_THRESHOLD, DIVE_POINTS } from './config.js';
 import { approachWindow, probabilityCutoffHour, probabilityMissing, KERAMA as KERAMA_LL } from './typhoon.js';
@@ -28,7 +28,7 @@ function windProtectionNote(deg) {
 
 // ── ヒーロー・スコア ────────────────────────────────────────
 
-export function renderHero(epic, score, subScores, { capped = false } = {}) {
+export function renderHero(epic, score, subScores, { capNote: capNoteStr = '' } = {}) {
   // 今日の日付
   const today = new Date().toLocaleDateString('ja-JP', {
     timeZone: 'Asia/Tokyo',
@@ -78,10 +78,8 @@ export function renderHero(epic, score, subScores, { capped = false } = {}) {
     document.body.classList.add('banner-visible');
   }
 
-  // 警報による上限適用中はその旨を明示
-  if (capNote) {
-    capNote.textContent = capped ? '⚠️ 警報・注意報の発表中のため、スコアに上限を適用しています' : '';
-  }
+  // 上限適用中はその旨と理由を明示（文言は score.js の capNoteText が唯一の正）
+  if (capNote) capNote.textContent = capNoteStr;
 
   // SVG リングゲージ
   const ring = document.getElementById('score-ring-circle');
@@ -324,8 +322,9 @@ export function renderDivePoints(divePoints, weather, warnings) {
     const curD    = hIdx >= 0 ? hourly.ocean_current_direction?.[hIdx] : undefined;
 
     const rawScore = calcScore({ waveHeight: wave, windSpeed, weatherCode, swellPeriod: swellP });
-    // このポイントのエリアに出とる警報で上限（総合スコアと同じルール）
-    const score = rawScore == null ? null : Math.min(rawScore, warningScoreCap({ items: pointWarns }));
+    // このポイントのエリアに出とる警報で上限（総合スコアと同じルール）。
+    // 警報情報が取れとらん日は pointWarns が空になるが、それは「発表なし」やない
+    const score = rawScore == null ? null : Math.min(rawScore, pointWarningCap(warnings, point.warnKey));
     const { color } = scoreLabel(score);
 
     return `<div class="dive-point-row${rowClass}">

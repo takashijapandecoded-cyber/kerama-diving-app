@@ -168,7 +168,10 @@ export async function fetchTyphoons() {
   } catch {
     return { status: 'unavailable', typhoons: [] };
   }
-  if (!Array.isArray(list) || !list.length) return { status: 'ok', typhoons: [] };
+  // 配列でない（障害時のエラー表示・メンテ中の別形式など）は「台風なし」やなく「取得できとらん」。
+  // 以前は { error: ... } が返っても status:'ok' の0件になり、「台風なし」と表示しとった
+  if (!Array.isArray(list)) return { status: 'unavailable', typhoons: [] };
+  if (!list.length) return { status: 'ok', typhoons: [] };
 
   const settled = await Promise.allSettled(
     list.map(async t => parseSpecifications(await getJson(SPEC_URL(t.tropicalCyclone)), t.tropicalCyclone))

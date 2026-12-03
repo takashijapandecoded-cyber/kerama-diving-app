@@ -81,6 +81,7 @@ export function calcSubScores({ waveHeight, windSpeed, weatherCode, swellPeriod 
 // warnings は parseWarnings の戻り値（null 可）。
 // 特別警報は種類を問わず上限1。警報・注意報は海関連（SEA_WARNING_CODES）のみ対象
 export function warningScoreCap(warnings) {
+  if (warningsUnavailable(warnings)) return WARNING_SCORE_CAPS.unavailable;
   let cap = 10;
   for (const w of warnings?.items ?? []) {
     if (w.level === 'emergency') {
@@ -90,6 +91,27 @@ export function warningScoreCap(warnings) {
     }
   }
   return cap;
+}
+
+// 警報情報を確かめられとらんか。null（取得失敗）と stale（配信が更新停止）が該当。
+// 「発表なし」（items が空）とは別物: あちらは平穏と確かめられとる
+export function warningsUnavailable(warnings) {
+  return !warnings || warnings.stale === true;
+}
+
+// ポイント別の上限。そのポイントのエリアに出とる警報だけで決める。
+// 警報情報そのものが確かめられとらん日は、どのポイントも unavailable の上限になる
+// （エリアで絞ったあとの空配列を「発表なし」と取り違えんよう、絞る前に判定する）
+export function pointWarningCap(warnings, warnKey) {
+  if (warningsUnavailable(warnings)) return WARNING_SCORE_CAPS.unavailable;
+  return warningScoreCap({ items: warnings.items.filter(w => w.areaKeys.includes(warnKey)) });
+}
+
+// 上限を掛けた理由の一文（画面とメールで共用。理由を取り違えて書かんため）
+export function capNoteText(warnings) {
+  return warningsUnavailable(warnings)
+    ? '⚠️ 気象庁の警報情報を確認できないため、スコアに上限を適用しています'
+    : '⚠️ 警報・注意報の発表中のため、スコアに上限を適用しています';
 }
 
 // スコアに対応するラベルと色を返す

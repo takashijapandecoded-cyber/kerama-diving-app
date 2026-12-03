@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DIVE_POINTS, LOCATIONS } from '../js/config.js'; // 座標は js/config.js が唯一の正（ここに写しを持たん）
-import { calcScore, findCurrentHourIndex, warningScoreCap, calendarIcon, tidePeaksForDay, tidePeriods, isCurrentFresh } from '../js/score.js'; // アプリと同一ロジック（重複コピー禁止・不一致バグ再発防止）
+import { calcScore, findCurrentHourIndex, warningScoreCap, pointWarningCap, capNoteText, warningsUnavailable, calendarIcon, tidePeaksForDay, tidePeriods, isCurrentFresh } from '../js/score.js'; // アプリと同一ロジック（重複コピー禁止・不一致バグ再発防止）
 import { parseWarnings, fetchWarningsViaXml } from '../js/warnings.js'; // 警報・注意報の取得・解析もアプリと共用
-import { fetchJsonWithRetry, describeError } from './fetch-retry.js'; // 間をあけたやり直しと、失敗理由の記録
+import { fetchJsonWithRetry, withRetry, describeError } from './fetch-retry.js'; // 間をあけたやり直しと、失敗理由の記録
 import { fetchTyphoons, pickPrimary, dailyOutlook, waveMaxByDate, approachWindow, probabilityCutoffHour, probabilityMissing } from '../js/typhoon.js'; // 台風もアプリと同じ判定を使う
 
 // ── 設定（GitHub Secrets から環境変数で渡す） ──────────────
@@ -65,14 +65,18 @@ async function fetchDivePoints() {
 
 // 気象庁: 沖縄本島地方の警報・注意報
 // 第一候補: 防災情報XML（正式配信） / 予備: bosai JSON（2026/7に停止歴あり）
+// 警報が取れん日はスコアに上限が掛かる（WARNING_SCORE_CAPS.unavailable）ため、
+// 一瞬の不調で落とさんよう、天気・海況と同じく間をあけてやり直す（2026-12-04）
 async function fetchWarningsJma() {
-  try {
-    return await fetchWarningsViaXml();
-  } catch {
-    const res = await fetch('https://www.jma.go.jp/bosai/warning/data/warning/471000.json', { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    if (!res.ok) throw new Error(`fetchWarningsJma failed: ${res.status} ${res.statusText}`);
-    return res.json();
-  }
+  return withRetry(async () => {
+    try {
+      return await fetchWarningsViaXml();
+    } catch {
+      const res = await fetch('https://www.jma.go.jp/bosai/warning/data/warning/471000.json', { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      return res.json();
+    }
+  }, { label: '警報・注意報' });
 }
 
 // ── 警報・注意報欄を生成 ───────────────────────────────────
@@ -273,7 +277,10 @@ const CSV_COLUMNS_OLD = ['date', 'score5am', 'capped', 'scoreWorst716', 'worstTi
 
 function appendScoreHistory({ todayStr, rawScore, shownScore, capped, cap, worst, parsedWarnings }) {
   try {
-    const warningNames = (parsedWarnings?.items ?? []).map(w => w.name).join('/');
+    // 警報を確かめられんかった日は、空欄（＝発表なし）と区別して残す
+    const warningNames = warningsUnavailable(parsedWarnings)
+      ? (parsedWarnings ? '(更新停止)' : '(取得失敗)')
+      : parsedWarnings.items.map(w => w.name).join('/');
     const csvEscape = v => `"${String(v).replace(/"/g, '""')}"`;
     const row = [
       todayStr,
@@ -333,9 +340,8 @@ function buildDivePointsSection(divePoints, weather, parsedWarnings) {
     const curD   = idx >= 0 ? hourly.ocean_current_direction?.[idx] : undefined;
 
     const rawScore = calcScore({ waveHeight: wave, windSpeed, weatherCode, swellPeriod: swellP });
-    // このポイントのエリアに出とる警報で上限（webと同じルール）
-    const pointWarns = parsedWarnings?.items?.filter(w => w.areaKeys.includes(point.warnKey)) ?? [];
-    const score = rawScore == null ? null : Math.min(rawScore, warningScoreCap({ items: pointWarns }));
+    // このポイントのエリアに出とる警報で上限（webと同じルール。警報が取れとらん日は全ポイント上限）
+    const score = rawScore == null ? null : Math.min(rawScore, pointWarningCap(parsedWarnings, point.warnKey));
     const icon = score == null ? '❔' : score >= 7 ? '✅' : score >= 4 ? '⚠️' : '❌';
 
     const waveStr  = wave   != null ? `波${wave.toFixed(1)}m` : '波--';
@@ -417,7 +423,7 @@ function buildEmailBody({ score, capped = false, weather, naha, route, kerama, d
 
 ━━━ 今日の出港判断 ━━━
 コンディションスコア: ${score != null ? `${score}/10` : '判定不能'}（${nowLabel}時点）
-${scoreText(score)}${capped ? '\n⚠️ 警報・注意報の発表中のため、スコアに上限を適用しています' : ''}${worstLine}
+${scoreText(score)}${capped ? '\n' + capNoteText(parsedWarnings) : ''}${worstLine}
 ${buildWarningsSection(warningsJson)}
 ${buildTyphoonSection(typhoons, tcOutlook)}
 ━━━ 3地点の状況 ━━━
@@ -505,10 +511,16 @@ async function bailOut(reason, dryRun) {
   console.log(`⚠️ 縮退メールを送信 → ${TO_EMAIL}（理由: ${reason.replace(/\n/g, ' ')}）`);
 }
 
+// DRY_RUN は '1' のときだけ有効
+function isDryRun() { return process.env.DRY_RUN === '1'; }
+
+// 通常メールの送信を試みたか（想定外エラー時に縮退メールを重ねて送らんための印）
+let mailSent = false;
+
 async function main() {
   // DRY_RUN は '1' のときだけ有効（'0' や 'false' が真になる文字列判定バグを修正）。
   // DRY_RUN 時は資格情報なしで本文確認できる
-  const dryRun = process.env.DRY_RUN === '1';
+  const dryRun = isDryRun();
   if (!dryRun && (!GMAIL_USER || !GMAIL_PASSWORD || !TO_EMAIL)) {
     console.error('環境変数 GMAIL_USER / GMAIL_APP_PASSWORD / TO_EMAIL を設定してください');
     process.exit(1);
@@ -593,6 +605,7 @@ async function main() {
   // 波浪警報の上限そのもので、モデルの出力やなかった）。見せた値は scoreShown 列に残す
   appendScoreHistory({ todayStr, rawScore, shownScore: score, capped, cap, worst, parsedWarnings });
 
+  mailSent = true;   // 送信を試みた印。これ以降の失敗で縮退メールを重ねて送らん
   await sendMail(
     `🌊 今日の慶良間 コンディション ${score != null ? `${score} out of 10` : '判定不能'} ／ ${dateLabelJst()}`,
     body,
@@ -601,4 +614,18 @@ async function main() {
   console.log(`✅ メール送信完了 → ${TO_EMAIL} (スコア: ${score ?? '判定不能'})`);
 }
 
-main().catch(err => { console.error('エラー:', err); process.exit(1); });
+// 途中で想定外のエラーが起きても、無音では終わらせん。
+// 以前はここで即終了しとったため、APIが HTTP 200 で中身の欠けたデータを返した日は
+// 通常メールも縮退メールも届かんかった（2026-12-04 の点検で再現）。
+// 数字を一切出さん縮退メールを送ってから、ジョブは失敗として残す
+main().catch(async err => {
+  console.error('エラー:', err);
+  if (!mailSent) {
+    try {
+      await bailOut('メールの作成中にエラーが発生したため、', isDryRun());
+    } catch (e) {
+      console.error('❌ 縮退メールも送れませんでした:', e);
+    }
+  }
+  process.exit(1);
+});

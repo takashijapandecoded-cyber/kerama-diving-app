@@ -21,28 +21,40 @@ export function describeError(err) {
   return parts.join(' / ');
 }
 
-// label … ログに出すデータ源の名前（例: '天気' '海況(kerama)'）
-// HTTP エラー（429・5xx など）も失敗として扱い、やり直す
-export async function fetchJsonWithRetry(url, {
+// 任意の取得処理を、間をあけてやり直す。fn が throw したら失敗とみなす。
+// label … ログに出すデータ源の名前（例: '天気' '海況(kerama)' '警報・注意報'）
+export async function withRetry(fn, {
   label = 'API',
-  timeoutMs = 15 * 1000,
   waits = RETRY_WAITS_MS,
-  fetchImpl = globalThis.fetch,
   sleep = ms => new Promise(r => setTimeout(r, ms)),
   log = console.warn,
 } = {}) {
   const total = waits.length + 1;
   for (let attempt = 1; ; attempt++) {
     try {
-      const res = await fetchImpl(String(url), { signal: AbortSignal.timeout(timeoutMs) });
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText ?? ''}`.trim());
-      const json = await res.json();
+      const value = await fn();
       if (attempt > 1) log(`✅ ${label}: ${attempt}回目で取得できました`);
-      return json;
+      return value;
     } catch (err) {
       log(`⚠️ ${label}: 取得失敗（${attempt}/${total}回目）— ${describeError(err)}`);
       if (attempt >= total) throw new Error(`${label}: ${total}回試して取得できず — ${describeError(err)}`);
       await sleep(waits[attempt - 1]);
     }
   }
+}
+
+// JSON を返す URL 用。HTTP エラー（429・5xx など）も失敗として扱い、やり直す
+export async function fetchJsonWithRetry(url, {
+  label = 'API',
+  timeoutMs = 15 * 1000,
+  waits = RETRY_WAITS_MS,
+  fetchImpl = globalThis.fetch,
+  sleep,
+  log,
+} = {}) {
+  return withRetry(async () => {
+    const res = await fetchImpl(String(url), { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText ?? ''}`.trim());
+    return res.json();
+  }, { label, waits, ...(sleep && { sleep }), ...(log && { log }) });
 }

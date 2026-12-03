@@ -1,5 +1,5 @@
 import { fetchAll } from './api.js';
-import { calcScore, calcSubScores, warningScoreCap, findCurrentHourIndex, isCurrentFresh } from './score.js';
+import { calcScore, calcSubScores, warningScoreCap, capNoteText, findCurrentHourIndex, isCurrentFresh } from './score.js';
 import { parseWarnings } from './warnings.js';
 import { pickPrimary, dailyOutlook, waveMaxByDate } from './typhoon.js';
 import {
@@ -62,7 +62,8 @@ function renderAll(epic, weather, naha, route, kerama, divePoints, warningsJson,
   subScores.temp  = weatherFresh && weather.current.temperature_2m != null
     ? Math.round(weather.current.temperature_2m) : null;
 
-  renderHero(epic, score, subScores, { capped: rawScore != null && cap < rawScore });
+  const capped = rawScore != null && cap < rawScore;
+  renderHero(epic, score, subScores, { capNote: capped ? capNoteText(warnings) : '' });
   renderWarningChips(warnings, tcResult);
   renderTyphoon(tcResult, tcOutlook);
   renderConditionCards(weather, naha, route, kerama);
