@@ -2,7 +2,7 @@ import nodemailer from 'nodemailer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DIVE_POINTS } from '../js/config.js';
+import { DIVE_POINTS, LOCATIONS } from '../js/config.js'; // 座標は js/config.js が唯一の正（ここに写しを持たん）
 import { calcScore, findCurrentHourIndex, warningScoreCap, calendarIcon, tidePeaksForDay, tidePeriods, isCurrentFresh } from '../js/score.js'; // アプリと同一ロジック（重複コピー禁止・不一致バグ再発防止）
 import { parseWarnings, fetchWarningsViaXml } from '../js/warnings.js'; // 警報・注意報の取得・解析もアプリと共用
 import { fetchJsonWithRetry, describeError } from './fetch-retry.js'; // 間をあけたやり直しと、失敗理由の記録
@@ -20,13 +20,6 @@ const SCORE_HISTORY_CSV = path.join(__dirname, 'score-history.csv');
 
 // フェッチのタイムアウト（1つのAPIの無応答でジョブ全体が固まるのを防ぐ）
 const FETCH_TIMEOUT_MS = 15 * 1000;
-
-// ── 場所の座標 ─────────────────────────────────────────────
-const LOCATIONS = {
-  naha:   { lat: 26.21, lon: 127.67 },
-  route:  { lat: 26.18, lon: 127.45 },
-  kerama: { lat: 26.20, lon: 127.31 },
-};
 
 // ── APIフェッチ ────────────────────────────────────────────
 async function fetchWeather() {

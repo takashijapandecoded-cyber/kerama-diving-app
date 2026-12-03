@@ -1,7 +1,7 @@
 import { calcScore, scoreLabel, calendarIcon, tideWindow, tidePeaksForDay, tidePeriods, findCurrentHourIndex, warningScoreCap, parseApiTime, isCurrentFresh } from './score.js';
 import { getWeatherIcon } from '../assets/weather-icons.js';
 import { CALENDAR_THRESHOLD, DIVE_POINTS } from './config.js';
-import { approachWindow, probabilityCutoffHour, probabilityMissing } from './typhoon.js';
+import { approachWindow, probabilityCutoffHour, probabilityMissing, KERAMA as KERAMA_LL } from './typhoon.js';
 
 // SVGリングの円周（r=80）
 const CIRCUMFERENCE = 2 * Math.PI * 80; // ≈ 502.65
@@ -594,7 +594,7 @@ export function renderDataInfo(weather) {
 // 置き場所は #warning-chips の直下・#score-container の上。
 // 台風はスコアが下がる「原因」なので、結果（スコア）より先に読ませる。
 
-const KERAMA_LL = { lat: 26.20, lon: 127.31 };
+// 慶良間の座標 KERAMA_LL は js/typhoon.js 経由で js/config.js のものを使う（写しを持たん）
 // 発表からこれ以上経っとったら「情報が古い」と明示する
 const TC_STALE_MS = 6 * 60 * 60 * 1000;
 

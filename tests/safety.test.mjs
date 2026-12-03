@@ -788,3 +788,32 @@ test('画面: 古い current の風・天気をポイント別スコアと3地�
   assert.ok((ui.match(/isCurrentFresh\(weather\?\.current\?\.time\)/g) ?? []).length >= 2,
     'renderConditionCards と renderDivePoints の両方で鮮度を確かめること');
 });
+
+test('座標は js/config.js が唯一の正（写しがずれたら落とす）', async () => {
+  const { LOCATIONS } = await import('../js/config.js');
+  const { KERAMA } = await import('../js/typhoon.js');
+  assert.deepEqual(KERAMA, { lat: LOCATIONS.kerama.lat, lon: LOCATIONS.kerama.lon });
+
+  // コードの中に座標の写しを置かん（2026-12-03 時点で6箇所に散っとった）
+  for (const rel of ['js/typhoon.js', 'js/ui.js', 'js/api.js', 'js/app.js', 'notify/daily-brief.js']) {
+    const src = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
+      .split('\n').filter(l => !l.trimStart().startsWith('//')).join('\n');
+    assert.ok(!/\blat:\s*\d/.test(src), `${rel} に座標の数字が直書きされとる（config.js を import すること）`);
+  }
+
+  // コードが読めん2箇所は、数字が合っとるかだけ見張る
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const [key, loc] of Object.entries(LOCATIONS)) {
+    const label = `${loc.lat.toFixed(2)}°N ${loc.lon.toFixed(2)}°E`;
+    assert.ok(html.includes(label), `index.html の監視3地点に ${key} の ${label} が無い`);
+  }
+  const py = readFileSync(new URL('../council/2026-08-24_座標確認/build_map.py', import.meta.url), 'utf8');
+  const nums = line => (line.match(/-?\d+\.\d+/g) ?? []).slice(0, 2).map(Number);
+  const kerama = py.split('\n').find(l => l.startsWith('KERAMA'));
+  assert.deepEqual(nums(kerama), [LOCATIONS.kerama.lat, LOCATIONS.kerama.lon], 'build_map.py の KERAMA が config.js と違う');
+  for (const p of DIVE_POINTS) {
+    const line = py.split('\n').find(l => l.includes(`'${p.name}'`));
+    assert.ok(line, `build_map.py に ${p.name} が無い`);
+    assert.deepEqual(nums(line), [p.lat, p.lon], `build_map.py の ${p.name} が config.js と違う`);
+  }
+});

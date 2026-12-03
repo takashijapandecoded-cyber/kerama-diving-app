@@ -11,8 +11,10 @@
 //
 // 確率XMLだけ重いので、台風が PROBABILITY_FETCH_KM 以内に来たときだけ取りに行く。
 
-// 慶良間の代表座標（config.js の LOCATIONS.kerama と同じ）
-export const KERAMA = { lat: 26.20, lon: 127.31 };
+import { LOCATIONS } from './config.js';
+
+// 慶良間の代表座標。数字は js/config.js が唯一の正（以前はここに写しを持っとった）
+export const KERAMA = { lat: LOCATIONS.kerama.lat, lon: LOCATIONS.kerama.lon };
 
 // 気象庁の細分区域コード。「慶良間・粟国諸島」がそのまま存在する（自前で距離を測らんでよい）
 export const KERAMA_AREA_CODE = '471013';

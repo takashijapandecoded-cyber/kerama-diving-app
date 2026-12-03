@@ -1,4 +1,9 @@
 // 3地点の座標
+//
+// ★ 座標はここが唯一の正。js/ と notify/ のコードはすべてここを import しとる。
+// 数字を変えたら、コードが読めん次の2箇所だけ手で合わせる（合っとらんと tests/safety.test.mjs が落ちる）:
+//   ・index.html の「📍 監視3地点」の表示（26.21°N 127.67°E など）
+//   ・council/2026-08-24_座標確認/build_map.py の KERAMA と POINTS
 export const LOCATIONS = {
   naha: {
     name: '那覇港沖',
