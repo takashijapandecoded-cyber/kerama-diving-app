@@ -1,7 +1,6 @@
 import { fetchAll } from './api.js';
 import { calcScore, calcSubScores, warningScoreCap, findCurrentHourIndex, isCurrentFresh } from './score.js';
 import { parseWarnings } from './warnings.js';
-import { showNoticeIfDue } from './notice.js';
 import { pickPrimary, dailyOutlook, waveMaxByDate } from './typhoon.js';
 import {
   renderHero,
@@ -128,10 +127,6 @@ async function main() {
     updateBtn.classList.add('hidden');
   });
 }
-
-// 一度きりのお知らせ（表示期間・既読判定は notice.js 側で完結）。
-// データ取得の成否に関係なく出したいので main() とは切り離して呼ぶ
-showNoticeIfDue();
 
 main().catch(err => {
   console.error('データ取得エラー:', err);
