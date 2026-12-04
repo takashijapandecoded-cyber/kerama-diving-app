@@ -514,6 +514,11 @@ async function bailOut(reason, dryRun) {
 // DRY_RUN は '1' のときだけ有効
 function isDryRun() { return process.env.DRY_RUN === '1'; }
 
+// 5:20 の2本目として起動されたか（ワークフローの second_run 入力）。
+// 2本目は、5時の通常メールが出とらん日にだけここまで来る（.github/workflows/morning-brief.yml の見張り）
+function isSecondRun() { return process.env.SECOND_RUN === '1'; }
+const RESEND_LEAD = '※ 5時の定時配信で判定をお届けできなかったため、改めてお送りします。\n\n';
+
 // 通常メールの送信を試みたか（想定外エラー時に縮退メールを重ねて送らんための印）
 let mailSent = false;
 
@@ -591,7 +596,9 @@ async function main() {
   typhoons.primary = pickPrimary(typhoons.typhoons);
   const tcOutlook = typhoons.primary ? dailyOutlook(typhoons.primary, waveMaxByDate(kerama)) : null;
 
-  const body = buildEmailBody({ score, capped, weather, naha, route, kerama, divePoints, warningsJson, parsedWarnings, todayStr, hIdx, worst, cap, typhoons, tcOutlook });
+  const secondRun = isSecondRun();
+  const body = (secondRun ? RESEND_LEAD : '')
+    + buildEmailBody({ score, capped, weather, naha, route, kerama, divePoints, warningsJson, parsedWarnings, todayStr, hIdx, worst, cap, typhoons, tcOutlook });
 
   // DRY_RUN=1 なら送信せずに本文を表示して終了（ローカルテスト用。シート記録も行わない）
   if (dryRun) {
@@ -603,13 +610,18 @@ async function main() {
   // CSVには上限を掛けん素の値を記録する。以前はコメントだけがそう書いてあって、
   // 実際は上限つきの score を渡しとった（2026-08-25 レビューで発覚。8/6 の score5am=3 は
   // 波浪警報の上限そのもので、モデルの出力やなかった）。見せた値は scoreShown 列に残す
-  appendScoreHistory({ todayStr, rawScore, shownScore: score, capped, cap, worst, parsedWarnings });
-
   mailSent = true;   // 送信を試みた印。これ以降の失敗で縮退メールを重ねて送らん
   await sendMail(
-    `🌊 今日の慶良間 コンディション ${score != null ? `${score} out of 10` : '判定不能'} ／ ${dateLabelJst()}`,
+    `${secondRun ? '【再送】' : ''}🌊 今日の慶良間 コンディション ${score != null ? `${score} out of 10` : '判定不能'} ／ ${dateLabelJst()}`,
     body,
   );
+
+  // 今日の行は「通常メールを送れた」印も兼ねる（5:20 の2本目がこれを見て、送るかどうか決める）。
+  // そのため必ず送信が済んでから書く。先に書くと、送信に失敗した朝に2本目が「送信済み」と
+  // 誤解して何も送らん。テスト送信（TEST_EMAIL）は優くんに届いとらんため書かん
+  if (!process.env.TEST_EMAIL) {
+    appendScoreHistory({ todayStr, rawScore, shownScore: score, capped, cap, worst, parsedWarnings });
+  }
 
   console.log(`✅ メール送信完了 → ${TO_EMAIL} (スコア: ${score ?? '判定不能'})`);
 }

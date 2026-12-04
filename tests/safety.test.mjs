@@ -905,3 +905,39 @@ test('古い current の風・天気を、総合スコア・メール・画面�
     assert.ok(hits > 0, `${rel}: current を読む行が見つからん（テストが空振りしとる）`);
   }
 });
+
+// ── 5:20 の2本目（2026-12-04 裁可・案B）──
+
+test('2本目: 今日の通常メールが出とるかを、スコア履歴の今日の行で見分ける', async () => {
+  const { alreadySent, todayJst } = await import('../notify/already-sent.js');
+  const csv = 'date,score5am\n"2026-12-03","7"\n"2026-12-04","7"\n';
+  assert.equal(alreadySent(csv, '2026-12-04'), true);
+  assert.equal(alreadySent(csv, '2026-12-05'), false);
+  assert.equal(alreadySent('date,score5am\n"2026-12-03","2026-12-04"\n', '2026-12-04'), false, '日付の列だけを見る');
+  // 読めん・空のときは「まだ送っとらん」（無音より二重送信の方がまし）
+  assert.equal(alreadySent(null, '2026-12-04'), false);
+  assert.equal(alreadySent('', '2026-12-04'), false);
+  // 日付は日本時間。UTC 20:00（=翌日5:00 JST）は翌日の日付になる
+  assert.equal(todayJst(new Date('2026-12-03T20:00:00Z')), '2026-12-04');
+  assert.equal(todayJst(new Date('2026-12-31T20:20:00Z')), '2027-01-01');
+});
+
+test('2本目: 1本目は必ず走る／送信が済んでから印を書く／テスト送信では印を書かん', () => {
+  const yml = readFileSync(new URL('../.github/workflows/morning-brief.yml', import.meta.url), 'utf8');
+  // 見張りは second_run のときだけ。1本目まで止めると、夜中に手動実行した日の朝が無音になる
+  assert.match(yml, /id: guard\n\s+if: github\.event\.inputs\.second_run == 'true'/);
+  // 見張りがこけても後ろのステップを止めん（止まると2本目が無音になる）
+  assert.match(yml.slice(yml.indexOf('id: guard')).split('\n      - name:')[0], /continue-on-error: true/);
+  // 送信・テスト・記録のどのステップも、送信済みなら飛ばす
+  for (const name of ['依存パッケージをインストール', '安全ロジックの回帰テスト', '朝のサマリーをメール送信', 'スコア履歴CSVをコミット']) {
+    const block = yml.slice(yml.indexOf(`- name: ${name}`)).split('\n      - name:')[0];
+    assert.match(block, /if: .*steps\.guard\.outputs\.already != 'true'/, `${name} が送信済みの日にも走る`);
+  }
+  assert.ok(!/git push \|\| echo/.test(yml), '印（スコア履歴）の push 失敗を握りつぶさん');
+
+  const mail = readFileSync(new URL('../notify/daily-brief.js', import.meta.url), 'utf8');
+  const main = mail.slice(mail.indexOf('async function main()'));
+  assert.ok(main.indexOf('await sendMail(') < main.indexOf('appendScoreHistory('), '印は送信が済んでから書く');
+  assert.match(main, /if \(!process\.env\.TEST_EMAIL\) \{\s*appendScoreHistory\(/);
+  assert.match(main, /secondRun \? '【再送】' : ''/);
+});

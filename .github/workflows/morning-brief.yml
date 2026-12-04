@@ -1,7 +1,9 @@
 name: 毎朝5時 ダイビングコンディション通知
 
 on:
-  # cron-job.org が毎朝5時JST(UTC 20:00)に workflow_dispatch で呼び出す
+  # cron-job.org が毎朝2回 workflow_dispatch で呼び出す
+  #   1本目 5:00 JST(UTC 20:00) … 入力なし
+  #   2本目 5:20 JST(UTC 20:20) … second_run=true。1本目が通常メールを送れとったら何もせず終わる
   # GitHub schedule は cron-job.org と二重起動になるため削除
   workflow_dispatch:
     inputs:
@@ -11,6 +13,11 @@ on:
         default: ''
       dry_run:
         description: 'メールを送らず本文だけ確認する（スコア履歴CSVにも書かない）'
+        required: false
+        type: boolean
+        default: false
+      second_run:
+        description: '5:20 の2本目（5時の通常メールが出とらん日だけ送る）'
         required: false
         type: boolean
         default: false
@@ -30,7 +37,19 @@ jobs:
         with:
           node-version: '22'  # Node.js 20は2026/06/16廃止のため22に更新
 
+      # 2本目だけの見張り。1本目（入力なし）は必ず最後まで走る。
+      # 2026-12-04 の試し実行で、天気の取得先に同じ実行機から50秒つながらん朝を2回続けて確認した
+      # （同じ実行の中でやり直しても届かん）。別の実行機で20分後にもう一度試す。
+      # GitHub が実行機を確保できず1本目が始まらんかった日（2026-10-06）もこれで拾う
+      - name: 今日の通常メールが送信済みか確かめる（2本目のみ）
+        id: guard
+        if: github.event.inputs.second_run == 'true'
+        # 見張り自体がこけたら「まだ送っとらん」とみなして先へ進む（ここで止まると無音になる）
+        continue-on-error: true
+        run: node notify/already-sent.js
+
       - name: 依存パッケージをインストール
+        if: steps.guard.outputs.already != 'true'
         working-directory: notify
         run: npm install
 
@@ -42,10 +61,12 @@ jobs:
       # ジョブ自体は最後のステップで失敗させ、GitHub上では赤く残す
       - name: 安全ロジックの回帰テスト
         id: safety_tests
+        if: steps.guard.outputs.already != 'true'
         continue-on-error: true
         run: node --test tests/safety.test.mjs
 
       - name: 朝のサマリーをメール送信
+        if: steps.guard.outputs.already != 'true'
         working-directory: notify
         env:
           GMAIL_USER:         ${{ secrets.GMAIL_USER }}
@@ -59,12 +80,14 @@ jobs:
           # 2026-08-24 00:59 のテスト送信で score5am の列に朝5時でない値が入ってしまった
           # ため追加（日付をまたいでテストするとCSVに実行時刻の値が残る）
           DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '0' }}
+          # 2本目の通常メールは、件名と冒頭で「改めて送った」ことが分かるようにする
+          SECOND_RUN: ${{ github.event.inputs.second_run == 'true' && '1' || '0' }}
         run: node daily-brief.js
 
       # テストが落ちとる日は数字を信用できんので履歴に残さない。
       # DRY_RUN 時は daily-brief.js 側でも書かんが、意図を明示するため条件にも入れる
       - name: スコア履歴CSVをコミット
-        if: steps.safety_tests.outcome == 'success' && github.event.inputs.dry_run != 'true'
+        if: steps.guard.outputs.already != 'true' && steps.safety_tests.outcome == 'success' && github.event.inputs.dry_run != 'true'
         working-directory: notify
         run: |
           if [ -n "$(git status --porcelain score-history.csv)" ]; then
@@ -72,7 +95,9 @@ jobs:
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git add score-history.csv
             git commit -m "記録: $(TZ=Asia/Tokyo date +%Y-%m-%d) のスコア履歴"  # CSVの行はJST基準。-u（UTC）だと1日ずれる
-            git push || echo "⚠️ push失敗（他の変更と衝突した可能性。次回に持ち越し）"
+            # この行は2本目が「送信済み」を見分ける印でもある。push が通らんと2本目が同じメールを
+            # もう一度送るため、先に進んどった場合は取り込んでからやり直す
+            git push || (git pull --rebase && git push) || echo "::warning::スコア履歴の push に失敗（2本目が再送する可能性あり）"
           else
             echo "スコア履歴に変更なし（DRY_RUN、または本日分は記録済み）"
           fi
